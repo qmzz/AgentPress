@@ -100,14 +100,24 @@ test('every migration on disk executes without a leading BOM', async () => {
   }
 });
 
-test('the fresh-install scripts carry no BOM', async () => {
+test('the consolidated baseline carries no BOM anywhere', async () => {
   /*
-   * schema.sql and database-init.sql are fed to psql directly (`db:init:prod`),
-   * which has no strip step — a BOM there fails the same way, with no code path
-   * able to rescue it.
+   * The baseline is one concatenated file executed as a single unit. The runner
+   * only strips a BOM at position 0, so a BOM anywhere inside (inherited from a
+   * legacy per-file migration that had one) aborts it mid-run with
+   * `syntax error at or near "<BOM>"` naming no line. Fresh installs run this
+   * file, so guard it directly rather than trusting the concatenation.
    */
-  for (const file of ['schema.sql', 'database-init.sql']) {
-    const raw = await readFile(path.join(process.cwd(), file), 'utf8');
-    assert.equal(hasBom(raw), false, `${file} must not begin with a BOM: psql runs it verbatim`);
-  }
+  const dir = path.join(process.cwd(), 'migrations');
+  const baselines = (await readdir(dir)).filter(
+    (f) => f.startsWith('0000_baseline') && f.endsWith('.sql')
+  );
+  assert.equal(
+    baselines.length,
+    1,
+    `expected exactly one consolidated baseline in migrations/, found ${baselines.length}`
+  );
+
+  const raw = await readFile(path.join(dir, baselines[0]), 'utf8');
+  assert.equal(raw.includes(BOM), false, `${baselines[0]} must not contain a BOM character`);
 });

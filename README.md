@@ -26,60 +26,50 @@ Tech stack: **Next.js 16** + **Tailwind CSS** + **PostgreSQL** + **Drizzle ORM**
 
 ## Quick Start
 
-### Option A: Docker (Recommended)
+部署矩阵很简单：**部署方式**（容器镜像 / 源码构建）× **数据库状态**（全新 / 升级）。数据库迁移由应用容器在启动时**自动执行**——全新安装和升级都是同一条命令，runner 会自己判断是建全量基线还是跑增量。
 
-Prerequisites: Docker + Docker Compose installed.
+### 方式一：容器镜像（推荐）
 
-```bash
-# 1. Get the code
-git clone https://github.com/qmzz/AgentPress.git
-cd AgentPress
-
-# 2. Configure environment
-cp .env.production.example .env.production
-# Edit .env.production - set at least these 5 variables:
-#   POSTGRES_PASSWORD, DATABASE_URL, ADMIN_SECRET, SITE_URL, ANALYTICS_HASH_SALT
-
-# 3. Pull and start database
-docker compose -f deploy-compose.yml --env-file .env.production up -d db
-
-# 4. Initialize database (fresh install)
-docker compose -f deploy-compose.yml --env-file .env.production run --rm app npm run db:init:prod
-
-# 5. Start the app
-docker compose -f deploy-compose.yml --env-file .env.production up -d app
-```
-
-Verify it is running:
+适合几乎所有生产环境，无需本地构建。使用 `deploy-compose.yml`（拉取 `ghcr.io/qmzz/agentpress` 镜像）。
 
 ```bash
-curl http://localhost:3000/api/healthz
-# {"status":"ok"}
+git clone https://github.com/qmzz/AgentPress.git && cd AgentPress
+
+# 1. 生成最小配置（只需 5 个变量，其余走默认）
+cp .env.minimal.example .env.production
+#   编辑 .env.production：POSTGRES_PASSWORD / DATABASE_URL / ADMIN_SECRET / SITE_URL / ANALYTICS_HASH_SALT
+
+# 2. 一条命令启动（数据库 + 应用；应用启动时自动建表/迁移）
+docker compose -f deploy-compose.yml --env-file .env.production up -d
 ```
 
-Open `http://localhost:3000` in your browser.
+验证：`curl http://localhost:3000/api/healthz` → `{"status":"ok"}`，浏览器打开 `http://localhost:3000`。
 
-> Upgrading from a previous version? Run `npm run db:migrate:prod` instead of `db:init:prod` in step 4.
+- **全新安装**：自动应用合并基线 `migrations/0000_baseline_*.sql`（等价于历史全部迁移）。
+- **升级**：拉新镜像后同样 `up -d`，容器自动跑增量迁移。要固定版本用 `ghcr.io/qmzz/agentpress:0.7.2`（`latest` 会漂移）。
+- 想自己掌控迁移时机：设 `RUN_MIGRATIONS=false`，再手动 `docker compose ... exec app node scripts/migrate.mjs`。
 
-### Option B: Local Development
+### 方式二：源码构建
 
-Prerequisites: Node.js 20+, Docker (for local PostgreSQL/Redis).
+需要自定义镜像或开发调试时用。使用 `docker-compose.prod.yml`（`build: context: .` 从源码构建），流程与上面一致，只把 compose 文件换掉：
+
+```bash
+cp .env.minimal.example .env.production   # 同上填写
+docker compose -f docker-compose.prod.yml --env-file .env.production up -d --build
+```
+
+### 本地开发
 
 ```bash
 npm install
-cp .env.example .env.local
-# Edit .env.local - set DATABASE_URL and ADMIN_SECRET
-docker compose up -d        # starts local PostgreSQL + Redis
-npm run db:push             # create tables
-npm run db:seed             # load demo data (optional)
+cp .env.example .env.local      # 设 DATABASE_URL、ADMIN_SECRET
+docker compose up -d            # 本地 PostgreSQL + Redis
+npm run db:push                 # 用 Drizzle 建表
+npm run db:seed                 # 可选：演示数据
 npm run dev
 ```
 
-Open `http://localhost:3000`.
-
-### Option C: Use Existing Infrastructure
-
-If you already have PostgreSQL, Redis, or a 1Panel Docker network, see [DEPLOYMENT.md](DEPLOYMENT.md) for external database configuration, and [TROUBLESHOOT-DB.md](TROUBLESHOOT-DB.md) for common issues.
+> 外部数据库 / 1Panel / 反代等场景见 [DEPLOYMENT.md](DEPLOYMENT.md)；常见故障见 [TROUBLESHOOT-DB.md](TROUBLESHOOT-DB.md)。
 
 ---
 
@@ -213,29 +203,23 @@ Agent creates content
 
 ## Database
 
-### Fresh Install
+数据库结构由 `migrations/` **单一来源**管理（不再有手工 `schema.sql`）：
 
-Run `schema.sql` in your database, or:
+- `migrations/0000_baseline_v0.7.1.sql` — 合并基线，等价于历史 0001..0013 全部迁移的累积结果；全新库只跑这一个文件。
+- `migrations/*.sql`（0000 之后）— v0.7.1 之后的新增量，升级时按序应用。
+- `migrations/archive/` — 归档的历史增量，仅作参考，不参与运行。
 
-```bash
-docker compose -f deploy-compose.yml --env-file .env.production run --rm app npm run db:init:prod
-```
-
-Or via `psql`:
+实际执行由 runner 统一完成，**全新安装与升级是同一条命令**（容器启动时已自动执行）：
 
 ```bash
-psql "$DATABASE_URL" -f schema.sql
+# 手动执行（例如设了 RUN_MIGRATIONS=false）
+docker compose -f deploy-compose.yml --env-file .env.production exec app node scripts/migrate.mjs
+# 等价别名：npm run db:migrate:prod
 ```
 
-### Upgrade from Previous Version
+runner 自动判断：空库 → 应用合并基线；已有库 → 跳过基线（已包含在库中）、只跑新增量。执行记录存于 `_agentpress_migrations` 表。
 
-```bash
-npm run db:migrate:prod
-```
-
-Do not run `schema.sql` on an existing database; use migrations instead.
-
-More details: [DEPLOYMENT.md](DEPLOYMENT.md), [TROUBLESHOOT-DB.md](TROUBLESHOOT-DB.md).
+更多：[DEPLOYMENT.md](DEPLOYMENT.md)、[TROUBLESHOOT-DB.md](TROUBLESHOOT-DB.md)。
 
 ---
 

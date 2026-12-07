@@ -37,15 +37,19 @@ RUN addgroup --system --gid 1001 nodejs && \
 COPY --from=builder /app/public ./public
 COPY --from=builder /app/migrations ./migrations
 COPY --from=builder /app/scripts ./scripts
-COPY --from=builder /app/schema.sql ./schema.sql
-COPY --from=builder /app/database-init.sql ./database-init.sql
 COPY --from=prod-deps /app/node_modules ./node_modules
 COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
 COPY --from=builder /app/package.json ./package.json
 
+RUN chmod +x /app/scripts/docker-entrypoint.sh
 USER nextjs
 EXPOSE 3000
+# The entrypoint runs the consolidated-baseline / incremental migration before
+# the process starts, so a fresh install and an image upgrade both work with one
+# `docker compose up -d`. Set RUN_MIGRATIONS=false to skip (e.g. the worker).
+ENV RUN_MIGRATIONS=true
+ENTRYPOINT ["/app/scripts/docker-entrypoint.sh"]
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD wget -qO- http://localhost:3000/api/healthz || exit 1
 CMD ["node", "server.js"]

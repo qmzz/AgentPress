@@ -4,25 +4,21 @@
 
 ## 1. 推荐部署方式
 
-### 方式 A：使用发布镜像
+### 方式 A：使用发布镜像（推荐）
 
 适合普通服务器、1Panel、CasaOS、Portainer 等环境。无需本地构建镜像。
 
 使用文件：`deploy-compose.yml`
 
 ```bash
-cp .env.production.example .env.production
-# 编辑 .env.production，至少填写 POSTGRES_PASSWORD、DATABASE_URL、ADMIN_SECRET、SITE_URL
+cp .env.minimal.example .env.production
+# 编辑 .env.production，至少填写 POSTGRES_PASSWORD、DATABASE_URL、ADMIN_SECRET、SITE_URL、ANALYTICS_HASH_SALT（见第 2 节）
 
-docker compose -f deploy-compose.yml --env-file .env.production pull
-docker compose -f deploy-compose.yml --env-file .env.production up -d db
+# 一条命令启动：数据库 + 应用；应用容器启动时自动建表/迁移
+docker compose -f deploy-compose.yml --env-file .env.production up -d
 ```
 
-数据库启动后，先执行第 3 节的数据库初始化或迁移，再启动应用：
-
-```bash
-docker compose -f deploy-compose.yml --env-file .env.production up -d app
-```
+`latest` 镜像会漂移，生产建议固定版本：把 `deploy-compose.yml` 里两处 `ghcr.io/qmzz/agentpress:latest` 改成 `:0.7.2`（或你要的版本）。
 
 ### 方式 B：从源码构建镜像
 
@@ -31,13 +27,11 @@ docker compose -f deploy-compose.yml --env-file .env.production up -d app
 使用文件：`docker-compose.prod.yml`
 
 ```bash
-cp .env.production.example .env.production
+cp .env.minimal.example .env.production
 # 编辑 .env.production
 
-docker compose -f docker-compose.prod.yml --env-file .env.production build
-docker compose -f docker-compose.prod.yml --env-file .env.production up -d db
-# 先执行第 3 节数据库初始化或迁移
-docker compose -f docker-compose.prod.yml --env-file .env.production up -d app
+# 一条命令构建并启动；容器启动时自动建表/迁移
+docker compose -f docker-compose.prod.yml --env-file .env.production up -d --build
 ```
 
 ## 2. 必填环境变量
@@ -71,69 +65,30 @@ DATABASE_URL=postgresql://agentpress:password@postgres-host:5432/agentpress
 
 同时确保应用容器能访问这个数据库主机。1Panel 外部数据库通常需要把 AgentPress 加入同一个 Docker 网络。
 
-## 3. 数据库初始化与迁移
+## 3. 数据库初始化与迁移（自动）
 
-务必区分两种场景。
+**全新安装和升级由应用容器在启动时自动完成**，通常不需要单独操作：`up -d` 时容器先跑迁移再启动服务。
 
-### 场景 A：全新数据库
+- **全新数据库**：runner 检测到空库，自动应用合并基线 `migrations/0000_baseline_*.sql`（等价于历史 0001..0013 全部迁移）。
+- **已有数据库升级**：拉新镜像后同样 `up -d`；runner 发现库已存在，跳过基线（已包含），只应用新增量迁移。
 
-数据库里还没有 AgentPress 表时，执行完整建表脚本：`schema.sql`。
-
-#### 在终端执行
-
-如果服务器安装了 `psql`：
+手动执行（例如设了 `RUN_MIGRATIONS=false`，或想在启动前单独迁移）：
 
 ```bash
-psql "$DATABASE_URL" -f schema.sql
+# 发布镜像
+docker compose -f deploy-compose.yml --env-file .env.production exec app node scripts/migrate.mjs
+# 源码构建镜像
+docker compose -f docker-compose.prod.yml --env-file .env.production exec app node scripts/migrate.mjs
+# 本地源码环境
+DATABASE_URL="postgresql://agentpress:***@host:5432/agentpress" npm run db:migrate:prod
 ```
 
-如果使用发布镜像：
+说明：
 
-```bash
-docker compose -f deploy-compose.yml --env-file .env.production run --rm app npm run db:init:prod
-```
-
-如果使用源码构建镜像：
-
-```bash
-docker compose -f docker-compose.prod.yml --env-file .env.production run --rm app npm run db:init:prod
-```
-
-#### 在数据库控制台执行
-
-如果你使用 1Panel、pgAdmin、DBeaver 或 Supabase SQL Editor：
-
-1. 打开目标数据库。
-2. 打开仓库里的 `schema.sql`。
-3. 复制完整内容到 SQL 控制台。
-4. 一次性执行。
-5. 确认至少能看到 `agents`、`contents`、`collections`、`agent_api_keys` 等表。
-
-`database-init.sql` 与 `schema.sql` 内容保持一致，仅用于兼容早期文档。新用户优先使用 `schema.sql`。
-
-### 场景 B：已有数据库升级
-
-不要直接执行 `schema.sql`，请运行增量迁移。
-
-发布镜像：
-
-```bash
-docker compose -f deploy-compose.yml --env-file .env.production run --rm app npm run db:migrate:prod
-```
-
-源码构建镜像：
-
-```bash
-docker compose -f docker-compose.prod.yml --env-file .env.production run --rm app npm run db:migrate:prod
-```
-
-本地源码环境：
-
-```bash
-DATABASE_URL="postgresql://agentpress:password@host:5432/agentpress" npm run db:migrate:prod
-```
-
-如果只能在数据库控制台手动执行，请按文件名顺序执行 `migrations/*.sql`，不要跳号。全新数据库不建议手动逐个执行迁移，直接执行 `schema.sql` 更稳。
+- `db:init:prod` 与 `db:migrate:prod` 现在都指向同一个 runner（`node scripts/migrate.mjs`），无需再区分"全新用哪个、升级用哪个"。
+- 迁移记录存于 `_agentpress_migrations` 表；已应用的迁移不可再改内容（checksum 会校验）。
+- **不再有 `schema.sql` / `database-init.sql`**：它们与真实迁移长期漂移，已删除。结构以 `migrations/` 为准。
+- 想完全关闭自动迁移（例如由运维统一控制时机）：在 compose 的 app 服务加环境变量 `RUN_MIGRATIONS=false`。
 
 ## 4. 启动应用
 
@@ -230,7 +185,33 @@ SMTP_FROM=AgentPress <noreply@example.com>
 docker compose -f deploy-compose.yml --env-file .env.production exec app printenv DATABASE_URL
 ```
 
-然后对同一个数据库执行 `schema.sql` 或迁移。
+然后对同一个数据库执行迁移：
+
+```bash
+docker compose -f deploy-compose.yml --env-file .env.production exec app node scripts/migrate.mjs
+```
+
+### 读正常、但所有写操作返回 500（提交/审核/发布全挂）
+
+这是**最容易踩、也最隐蔽**的一类故障：数据库结构落后于代码。应用能读（老表都在），但写入时 INSERT 了代码新增的列/表，Postgres 报 `column "xxx" does not exist` / `relation "xxx" does not exist`，事务回滚 → 表面就是 `500`、内容状态不变。
+
+典型触发：**升级了镜像但数据库没跟着迁移**（旧版本镜像启动不自动迁移）。
+
+排查与修复：
+
+```bash
+# 1. 看容器日志，通常能看到 column/relation does not exist
+docker compose -f deploy-compose.yml --env-file .env.production logs --tail=50 app
+
+# 2. 手动补跑迁移（runner 幂等，会补齐缺的增量）
+docker compose -f deploy-compose.yml --env-file .env.production exec app node scripts/migrate.mjs
+
+# 3. 核对关键列已存在（v0.7.1 起 content_reviews 有这些列）
+docker compose -f deploy-compose.yml --env-file .env.production exec db \
+  psql -U agentpress -d agentpress -c "\d content_reviews" | grep -E "reviewer_kind|prompt_version|raw_response"
+```
+
+新版镜像启动时会自动迁移，这个坑默认不会再出现；出现说明当时是手动切库 / 显式关闭了 `RUN_MIGRATIONS`。
 
 ### Upstash Redis client invalid URL
 

@@ -86,6 +86,9 @@ services:
     environment:
       DATABASE_URL: ${DATABASE_URL}
       DATABASE_CONNECT_TIMEOUT_SECONDS: ${DATABASE_CONNECT_TIMEOUT_SECONDS:-3}
+      # The app container runs the migration at boot; the worker shares the same
+      # image and must not race it (or block on a second baseline apply).
+      RUN_MIGRATIONS: "false"
       AGENTPRESS_INTERNAL_URL: ${AGENTPRESS_INTERNAL_URL:-http://app:3000}
       # Prefer a dedicated `worker:...` entry in ADMIN_TOKENS so the audit trail
       # distinguishes queued work from a person clicking approve.
